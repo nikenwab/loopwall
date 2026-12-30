@@ -1,0 +1,69 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches VERSION
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix nasm make pkg-config ffmpeg xvfb
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+      - run: ./build.sh
+      - run: npm run test:app
+      - name: Collect the source of the included libraries
+        run: |
+          mkdir -p out/source
+          for d in ffmpeg libvpx nvheaders; do git -C "work/$d" archive --prefix="$d/" HEAD | xz -T0 > "out/source/$d.tar.xz"; done
+      - id: app
+        uses: actions/upload-artifact@v7
+        with: { name: Loopwall, path: out/Loopwall.exe, if-no-files-found: error }
+      - uses: actions/upload-artifact@v7
+        with: { name: third-party-source, path: out/source, if-no-files-found: error }
+    outputs:
+      app-artifact: ${{ steps.app.outputs.artifact-id }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: files }
+      # Skipped until the repository has its SignPath settings (see docs/RELEASING.md).
+      - name: Sign
+        if: env.SIGN == 'true'
+        uses: SignPath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.app-artifact }}
+          wait-for-completion-timeout-in-seconds: 18000 # a person approves every release
+          output-artifact-directory: files/Loopwall
+      # A draft, so that nothing goes public until you have looked at it.
+      - name: Draft the release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          (cd files/Loopwall && sha256sum Loopwall.exe > ../SHA256.txt)
+          gh release create "$GITHUB_REF_NAME" --draft --title "Loopwall ${GITHUB_REF_NAME#v}" --generate-notes \
+            files/Loopwall/Loopwall.exe files/SHA256.txt THIRD-PARTY-LICENSES.txt files/third-party-source/*

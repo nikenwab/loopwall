@@ -1,0 +1,6 @@
+{
+  "name": "loopwall-tests",
+  "private": true,
+  "scripts": { "test": "node --test test/layout.test.js", "test:app": "bash test/app.sh" },
+  "devDependencies": { "playwright-core": "^1.50.0" }
+}

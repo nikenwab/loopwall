@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src file:; img-src data:; connect-src file:">
+<title>Loopwall</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="stage"></main>
+
+<section id="empty">
+  <div id="sketch" aria-hidden="true"></div>
+  <button id="browse">
+    <strong>Drop videos here</strong>
+    <span>or click to choose them</span>
+  </button>
+</section>
+
+<nav id="bar">
+  <button data-do="add" title="Add videos (O)">Add</button>
+  <button data-do="pause" title="Pause or play everything (Space)">Pause</button>
+  <span class="views" role="group" aria-label="View (C)">
+    <button data-view="fit" title="Whole frames, as large as possible (C)">Balanced</button>
+    <button data-view="crop" title="No black, edges trimmed to fit (C)">Maximize Screen Usage</button>
+    <button data-view="even" title="Whole frames, equal space for each video (C)">Maximize Video Size</button>
+  </span>
+  <button data-do="fullscreen" title="Fullscreen (F)">Full screen</button>
+  <button data-do="help" title="Keyboard shortcuts (?)">Keys</button>
+  <button data-do="quit" title="Close Loopwall (Ctrl+Q)">Close</button>
+</nav>
+
+<aside id="help" hidden>
+  <dl>
+    <dt>Click a video</dt><dd>Hear it, click again to mute</dd>
+    <dt>Double-click, F</dt><dd>Full screen on or off</dd>
+    <dt>Space</dt><dd>Pause or play everything</dd>
+    <dt>C</dt><dd>Next view: Balanced, Maximize Screen Usage, Maximize Video Size</dd>
+    <dt>O</dt><dd>Add videos</dd>
+    <dt>Delete</dt><dd>Remove the video under the pointer</dd>
+    <dt>Shift + Delete</dt><dd>Remove all</dd>
+    <dt>← →</dt><dd>Skip 5 seconds in the video under the pointer</dd>
+    <dt>↑ ↓</dt><dd>Volume</dd>
+    <dt>M</dt><dd>Mute</dd>
+    <dt>R</dt><dd>Restart all together</dd>
+    <dt>Esc</dt><dd>Leave full screen</dd>
+    <dt>Ctrl + Q</dt><dd>Close Loopwall</dd>
+    <dt class="about">Loopwall %VERSION%</dt><dd class="about">Free and open source. Includes FFmpeg (LGPL 2.1+) and libvpx (BSD).</dd>
+  </dl>
+</aside>
+
+<div id="note" role="status"></div>
+<div id="dropmark"></div>
+
+<script src="host.js"></script>
+<script src="layout.js"></script>
+<script src="animation.js"></script>
+<script src="player.js"></script>
+</body>
+</html>
