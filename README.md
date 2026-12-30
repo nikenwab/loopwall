@@ -2,7 +2,7 @@
 
 Drop in some videos and Loopwall fills your screen with them. It looks at each video's shape, works out the arrangement that makes all of them as large as possible, and loops them forever with nothing else on screen.
 
-![Six looping videos of different shapes filling one screen](docs/screenshot.jpg)
+![Six looping videos of different shapes filling one screen](docs/loopwall front page.gif)
 
 One 8 MB file for Windows 10 and 11. Nothing to install.
 
