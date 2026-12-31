@@ -342,7 +342,7 @@ const FOCUS = {
   manual: 'Manual Focus: click one to make it larger',
   dynamic: 'Dynamic Focus: each video plays to its end', timed: 'Timed Focus',
 };
-const SHORTEST_TURN = 3; // seconds; very short clips play again until this has passed
+const SHORTEST_TURN = 2.75; // seconds; very short clips play again until this has passed (a 3 second one shouldn't)
 let focusMode = localStorage.getItem('focus');
 if (!FOCUS[focusMode]) focusMode = 'manual';
 let focusSeconds = Number(localStorage.getItem('focusSeconds'));
