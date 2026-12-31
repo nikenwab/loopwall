@@ -2,7 +2,7 @@
 /*
  * Plays GIF, animated WebP, APNG and AVIF on a canvas that answers to the same
  * names as a <video> (play, pause, currentTime, duration, ...), so the rest of
- * the player treats both alike.
+ * the player treats both alike. createStill, below, does so for still pictures.
  */
 window.createAnimation = function () {
   const canvas = document.createElement('canvas');
@@ -28,7 +28,16 @@ window.createAnimation = function () {
     busy = false;
     if (paused && !dead && frameAt(now()) !== shown) draw(); // skipped while decoding
   }
-  const tick = () => { draw(); raf = paused || dead ? 0 : requestAnimationFrame(tick); };
+  const tick = () => {
+    const t = at + (performance.now() - since) / 1000;
+    if (total && t >= total) { // a <video> only says 'ended' when it isn't looping; this always does
+      at = t % total;
+      since = performance.now();
+      canvas.dispatchEvent(new Event('ended'));
+    }
+    draw();
+    raf = paused || dead ? 0 : requestAnimationFrame(tick);
+  };
 
   Object.defineProperties(canvas, {
     videoWidth: { get: () => width },
@@ -66,4 +75,25 @@ window.createAnimation = function () {
     },
   });
   return canvas;
+};
+
+window.createStill = function () {
+  const img = new Image();
+  img.draggable = false;
+  img.decoding = 'async';
+  Object.defineProperties(img, {
+    videoWidth: { get: () => img.naturalWidth },
+    videoHeight: { get: () => img.naturalHeight },
+    duration: { get: () => 0 },
+    paused: { get: () => false },
+    currentTime: { get: () => 0, set: () => {} },
+  });
+  const forget = () => { if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src); };
+  Object.assign(img, {
+    isStill: true, muted: true, volume: 1, loop: true, webkitAudioDecodedByteCount: 0,
+    play: () => Promise.resolve(), pause() {}, load() {},
+    open(url) { img.src = url; },
+  });
+  img.addEventListener('load', () => { forget(); img.dispatchEvent(new Event('loadedmetadata')); });
+  return img;
 };

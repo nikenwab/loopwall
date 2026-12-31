@@ -137,3 +137,42 @@ test('40 videos still lay out', () => {
   check(layout(a, W, H, { mode: 'even' }), a, W, H, 'even');
   console.log('40 videos, both modes', (performance.now() - t).toFixed(0), 'ms');
 });
+
+test('focus: the chosen one is clearly the largest, in every view', () => {
+  let seed = 5, slowest = 0;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pool = [WIDE, WIDE, TALL, 1, 4 / 3, 3 / 4, 2.39];
+  const sets = [[WIDE, WIDE], [WIDE, TALL], [WIDE, WIDE, WIDE], [TALL, TALL, TALL], [WIDE, WIDE, WIDE, WIDE]];
+  for (let k = 0; k < 60; k++) sets.push(Array.from({ length: 2 + Math.floor(rnd() * 18) }, () => pool[Math.floor(rnd() * pool.length)]));
+  for (const a of sets) for (const mode of ['fit', 'crop', 'even']) {
+    const focus = Math.floor(rnd() * a.length), t = performance.now();
+    const rs = layout(a, W, H, { mode, focus });
+    slowest = Math.max(slowest, performance.now() - t);
+    check(rs, a, W, H, mode);
+    const others = Math.max(...rs.filter((_, i) => i !== focus).map(area));
+    assert.ok(area(rs[focus]) > others * 1.25, `${mode} focus ${focus} of ${a.map((x) => x.toFixed(2))}: ${area(rs[focus]) / others}`);
+    const before = layout(a, W, H, { mode });
+    assert.ok(area(rs[focus]) >= area(before[focus]) * 0.999, `${mode}: focusing never makes it smaller`);
+  }
+  console.log('slowest focused layout', slowest.toFixed(0), 'ms');
+});
+
+test('any number of videos is laid out, whole and quickly', () => {
+  let slowest = 0;
+  for (const mix of [(i) => [1.5, 1.4988][+(i % 7 === 3)], (i) => [WIDE, TALL, 1, 2.39, 4 / 3][i % 5], () => TALL])
+    for (const n of [30, 36, 38, 39, 40, 41, 45, 48, 49, 60, 100, 200, 400]) for (const mode of ['fit', 'crop', 'even']) for (const focus of [-1, 3]) {
+      const a = Array.from({ length: n }, (_, i) => mix(i)), t = performance.now(), rs = layout(a, W, H, { mode, focus });
+      slowest = Math.max(slowest, performance.now() - t);
+      if (n <= 60) check(rs, a, W, H, mode); else rs.forEach((r, i) => assert.ok(r.w > 0 && r.h > 0 && r.x > -0.01 && r.y > -0.01 && r.x + r.w < W + 0.01 && r.y + r.h < H + 0.01, `${n} ${mode} ${i}`));
+      assert.ok(coverage(rs) > (mode === 'crop' ? 0.999 : 0.3), `${n} ${mode} covers ${coverage(rs)}`);
+      if (focus >= 0) assert.ok(area(rs[3]) > 1.25 * Math.max(...rs.filter((_, i) => i !== 3).map(area)), `${n} ${mode} focus`);
+    }
+  // many of one shape: as good as the best plain grid
+  for (const n of [27, 39, 40, 47]) for (const mode of ['fit', 'even']) {
+    const rs = layout(Array(n).fill(1.5), W, H, { mode });
+    let best = 0;
+    for (let c = 1; c <= n; c++) best = Math.max(best, Math.min(W / c, (H / Math.ceil(n / c)) * 1.5) ** 2 / 1.5);
+    assert.ok(coverage(rs) >= (best * n) / (W * H) * 0.995, `${n} ${mode}: ${coverage(rs)} of ${(best * n) / (W * H)}`);
+  }
+  console.log('slowest large layout', slowest.toFixed(0), 'ms');
+});

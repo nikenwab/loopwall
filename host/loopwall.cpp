@@ -15,6 +15,8 @@
 #include <shlwapi.h>
 #include <dwmapi.h>
 #include <shobjidl.h>
+#include <wincodec.h>
+#include <propvarutil.h>
 #include <stdlib.h>
 #include <map>
 #include <set>
@@ -89,17 +91,22 @@ static void noEngine() {
 // Everything sent to the page goes through the window's thread.
 static void toPage(const wstring &s) { PostMessageW(win, WM_TO_PAGE, 0, (LPARAM) new wstring(s)); }
 
-// ---------- finding videos ----------
+// ---------- finding videos and pictures ----------
 
-static const wchar_t EXTENSIONS[] =
-  L".mp4.m4v.mov.webm.mkv.ogv.3gp.3g2.gif.webp.apng.avif.avi.divx.wmv.asf.mpg.mpeg.m2v.vob.ts.mts.m2ts.flv.f4v.rm.rmvb.mxf.dv.y4m.";
+static const wchar_t VIDEOS[] =
+  L".mp4.m4v.mov.webm.mkv.ogv.3gp.3g2.avi.divx.wmv.asf.mpg.mpeg.m2v.vob.ts.mts.m2ts.flv.f4v.rm.rmvb.mxf.dv.y4m.";
 
-static bool looksLikeVideo(const wchar_t *name) {
+static const wchar_t PICTURES[] =
+  L".jpg.jpeg.jpe.jfif.png.apng.gif.webp.avif.jxl.heic.heif.hif.avci.bmp.dib.ico.cur.svg.tif.tiff.psd.tga.exr.hdr.jp2.j2k.jpf.jpx.j2c.jpc.jls"
+  L".jxr.wdp.hdp.qoi.dds.pcx.dpx.ppm.pgm.pbm.pnm.pam.pfm.sgi.rgb.bw.ras.xbm.xpm.xwd"
+  L".3fr.arw.cr2.cr3.dcr.dng.erf.gpr.iiq.kdc.mrw.nef.nrw.orf.pef.raf.raw.rw2.rwl.sr2.srf.srw.x3f.";
+
+static bool endsWithOneOf(const wchar_t *name, const wchar_t *list) {
   const wchar_t *dot = PathFindExtensionW(name);
   if (!*dot || lstrlenW(dot) > 6) return false;
   wstring e = wstring(dot) + L".";
   CharLowerBuffW(&e[0], (DWORD)e.size());
-  return wcsstr(EXTENSIONS, e.c_str()) != nullptr;
+  return wcsstr(list, e.c_str()) != nullptr;
 }
 
 // Go by a file's first bytes, since names lie (many ".gif" downloads are WebP or MP4).
@@ -115,12 +122,21 @@ static const wchar_t *imageType(const wstring &path) {
   if (!memcmp(b, "\x89PNG", 4)) return L"image/png";
   if (!memcmp(b, "\xff\xd8\xff", 3)) return L"image/jpeg";
   if (!memcmp(b + 4, "ftypavif", 8) || !memcmp(b + 4, "ftypavis", 8)) return L"image/avif";
-  return L"";
+  for (const char *brand : { "heic", "heix", "heim", "heis", "mif1" })
+    if (!memcmp(b + 4, "ftyp", 4) && !memcmp(b + 8, brand, 4)) return L"image";
+  // The rest go by name, except names whose real files were all caught above.
+  if (endsWithOneOf(path.c_str(), L".jpg.jpeg.jpe.jfif.png.apng.gif.webp.avif.")) return L"";
+  return endsWithOneOf(path.c_str(), PICTURES) ? L"image" : L"";
 }
 
-static wstring listVideos(const vector<wstring> &paths) {
+// "path<tab>kind of picture, or nothing for a video<tab>size". `most`: how many to take from one folder.
+static wstring listVideos(const vector<wstring> &paths, size_t most = 40) {
   wstring out;
-  auto one = [&](const wstring &p) { out += L"\n" + p + L"\t" + imageType(p); };
+  auto one = [&](const wstring &p) {
+    WIN32_FILE_ATTRIBUTE_DATA d = {};
+    GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d);
+    out += L"\n" + p + L"\t" + imageType(p) + L"\t" + std::to_wstring(((unsigned long long)d.nFileSizeHigh << 32) | d.nFileSizeLow);
+  };
   for (const wstring &p : paths) {
     DWORD a = p.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(p.c_str());
     if (a == INVALID_FILE_ATTRIBUTES) continue;
@@ -131,30 +147,44 @@ static wstring listVideos(const vector<wstring> &paths) {
     HANDLE h = FindFirstFileW((dir + L"*").c_str(), &d);
     if (h == INVALID_HANDLE_VALUE) continue;
     do {
-      if (!(d.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN)) && looksLikeVideo(d.cFileName)) names.push_back(d.cFileName);
+      if (!(d.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN)) && (endsWithOneOf(d.cFileName, VIDEOS) || endsWithOneOf(d.cFileName, PICTURES))) names.push_back(d.cFileName);
     } while (FindNextFileW(h, &d));
     FindClose(h);
     std::sort(names.begin(), names.end(), [](const wstring &x, const wstring &y) { return StrCmpLogicalW(x.c_str(), y.c_str()) < 0; });
-    for (size_t i = 0; i < names.size() && i < 40; i++) one(dir + names[i]);
+    for (size_t i = 0; i < names.size() && i < most; i++) one(dir + names[i]);
   }
   return out;
 }
 
-static vector<wstring> browse() {
+static wstring ownFolder() { // the one this program is in
+  wchar_t self[MAX_PATH * 4] = {};
+  GetModuleFileNameW(nullptr, self, ARRAYSIZE(self) - 1);
+  wstring p = self;
+  size_t cut = p.find_last_of(L'\\');
+  return cut == wstring::npos ? p : p.substr(0, cut + 1);
+}
+
+// only: L"picture" or L"video" for one of those, L"one" for one of anything, else any number of anything
+static vector<wstring> browse(const wstring &only) {
   vector<wstring> out;
   IFileOpenDialog *d = nullptr;
   if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return out;
-  wstring masks = L"*";
-  for (const wchar_t *c = EXTENSIONS; *c && c[1]; c++) {
-    if (*c == L'.' && c != EXTENSIONS) masks += L";*";
-    masks += *c;
-  }
-  COMDLG_FILTERSPEC types[] = { { L"Videos", masks.c_str() }, { L"All files", L"*.*" } };
+  auto masks = [](const wchar_t *list) { // ".a.b." to "*.a;*.b"
+    wstring m = L"*";
+    for (const wchar_t *c = list; *c && c[1]; c++) {
+      if (*c == L'.' && c != list) m += L";*";
+      m += *c;
+    }
+    return m;
+  };
+  wstring v = masks(VIDEOS), p = masks(PICTURES), both = v + L";" + p;
+  COMDLG_FILTERSPEC any[] = { { L"Videos and pictures", both.c_str() }, { L"Videos", v.c_str() }, { L"Pictures", p.c_str() }, { L"All files", L"*.*" } };
+  COMDLG_FILTERSPEC one[] = { only == L"video" ? any[1] : any[2], any[3] };
   FILEOPENDIALOGOPTIONS o = 0;
   d->GetOptions(&o);
-  d->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
-  d->SetTitle(L"Choose videos");
-  d->SetFileTypes(2, types);
+  d->SetOptions(o | (only.empty() ? FOS_ALLOWMULTISELECT : FILEOPENDIALOGOPTIONS(0)) | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+  d->SetTitle(only.empty() ? L"Choose videos and pictures" : only == L"one" ? L"Choose a replacement" : L"Choose a background");
+  if (only.empty() || only == L"one") d->SetFileTypes(ARRAYSIZE(any), any); else d->SetFileTypes(ARRAYSIZE(one), one);
   IShellItemArray *items = nullptr;
   if (SUCCEEDED(d->Show(win)) && SUCCEEDED(d->GetResults(&items))) {
     DWORD n = 0;
@@ -273,6 +303,82 @@ static DWORD WINAPI runJob(void *p) {
   return 0;
 }
 
+// ---------- pictures read by Windows itself ----------
+
+// Anything Windows has a reader for (TIFF, JPEG XR, and whatever is installed,
+// such as HEIF and camera RAW), saved upright as a PNG the page can show.
+static HRESULT savePicture(const wstring &in, const wstring &out) {
+  const UINT MOST = 7680;
+  IWICImagingFactory *wic = nullptr;
+  IWICBitmapDecoder *dec = nullptr;
+  IWICBitmapFrameDecode *frame = nullptr;
+  IWICMetadataQueryReader *meta = nullptr;
+  IWICBitmapScaler *scaler = nullptr;
+  IWICFormatConverter *conv = nullptr;
+  IWICBitmap *bitmap = nullptr;
+  IWICBitmapFlipRotator *turner = nullptr;
+  IWICStream *file = nullptr;
+  IWICBitmapEncoder *enc = nullptr;
+  IWICBitmapFrameEncode *page = nullptr;
+  WICBitmapTransformOptions turn = WICBitmapTransformRotate0;
+  WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+  UINT w = 0, h = 0;
+  HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+  if (SUCCEEDED(hr)) hr = wic->CreateDecoderFromFilename(in.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec);
+  if (SUCCEEDED(hr)) hr = dec->GetFrame(0, &frame);
+  if (SUCCEEDED(hr)) hr = frame->GetSize(&w, &h);
+  if (SUCCEEDED(hr) && (!w || !h)) hr = E_FAIL;
+  if (SUCCEEDED(hr) && SUCCEEDED(frame->GetMetadataQueryReader(&meta))) {
+    PROPVARIANT v;
+    PropVariantInit(&v);
+    if (SUCCEEDED(meta->GetMetadataByName(L"System.Photo.Orientation", &v)) && v.vt == VT_UI2)
+      turn = v.uiVal == 3 ? WICBitmapTransformRotate180 : v.uiVal == 6 ? WICBitmapTransformRotate90 : v.uiVal == 8 ? WICBitmapTransformRotate270 : turn;
+    PropVariantClear(&v);
+  }
+  IWICBitmapSource *from = frame;
+  if (SUCCEEDED(hr) && (w > MOST || h > MOST)) {
+    double k = double(MOST) / (w > h ? w : h);
+    UINT sw = UINT(w * k), sh = UINT(h * k);
+    hr = wic->CreateBitmapScaler(&scaler);
+    if (SUCCEEDED(hr)) hr = scaler->Initialize(from, sw ? sw : 1, sh ? sh : 1, WICBitmapInterpolationModeFant);
+    from = scaler;
+  }
+  if (SUCCEEDED(hr)) hr = wic->CreateFormatConverter(&conv);
+  if (SUCCEEDED(hr)) hr = conv->Initialize(from, format, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom);
+  from = conv;
+  if (SUCCEEDED(hr) && turn != WICBitmapTransformRotate0) { // turning reads across rows, so from memory
+    hr = wic->CreateBitmapFromSource(from, WICBitmapCacheOnLoad, &bitmap);
+    if (SUCCEEDED(hr)) hr = wic->CreateBitmapFlipRotator(&turner);
+    if (SUCCEEDED(hr)) hr = turner->Initialize(bitmap, turn);
+    from = turner;
+  }
+  if (SUCCEEDED(hr)) hr = from->GetSize(&w, &h);
+  if (SUCCEEDED(hr)) hr = wic->CreateStream(&file);
+  if (SUCCEEDED(hr)) hr = file->InitializeFromFilename(out.c_str(), GENERIC_WRITE);
+  if (SUCCEEDED(hr)) hr = wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc);
+  if (SUCCEEDED(hr)) hr = enc->Initialize(file, WICBitmapEncoderNoCache);
+  if (SUCCEEDED(hr)) hr = enc->CreateNewFrame(&page, nullptr);
+  if (SUCCEEDED(hr)) hr = page->Initialize(nullptr);
+  if (SUCCEEDED(hr)) hr = page->SetSize(w, h);
+  if (SUCCEEDED(hr)) hr = page->SetPixelFormat(&format);
+  if (SUCCEEDED(hr)) hr = page->WriteSource(from, nullptr);
+  if (SUCCEEDED(hr)) hr = page->Commit();
+  if (SUCCEEDED(hr)) hr = enc->Commit();
+  IUnknown *all[] = { page, enc, file, turner, bitmap, conv, scaler, meta, frame, dec, wic };
+  for (IUnknown *u : all) if (u) u->Release();
+  return hr;
+}
+
+struct Picture { wstring id, in, out; };
+static DWORD WINAPI runPicture(void *p) {
+  Picture *pic = (Picture *)p;
+  HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (SUCCEEDED(hr)) { hr = savePicture(pic->in, pic->out); CoUninitialize(); }
+  toPage(L"done\n" + pic->id + (SUCCEEDED(hr) ? L"\n0\n" : L"\n1\n"));
+  delete pic;
+  return 0;
+}
+
 static void removeFolder(const wstring &dir) { // our own temporary folders only; they hold no subfolders
   WIN32_FIND_DATAW d;
   HANDLE h = FindFirstFileW((dir + L"*").c_str(), &d);
@@ -314,6 +420,11 @@ static void setFullscreen(bool on) {
   if (pageReady) toPage(on ? L"full\n1" : L"full\n0");
 }
 
+// Only ever a file directly inside our own folder of conversions.
+static bool isOurs(const wstring &path) {
+  return !path.compare(0, tempDir.size(), tempDir) && path.find_first_of(L"\\/", tempDir.size()) == wstring::npos;
+}
+
 static void fromPage(const wstring &message) {
   vector<wstring> f = split(message, L'\n');
   const wstring &cmd = f[0];
@@ -322,9 +433,14 @@ static void fromPage(const wstring &message) {
     toPage(L"hello\n" + f[1] + (fullscreen ? L"\n1\n" : L"\n0\n") + tempDir + listVideos(startFiles));
     startFiles.clear();
   } else if (cmd == L"browse" && f.size() > 1) {
-    toPage(L"files\n" + f[1] + listVideos(browse()));
-  } else if (cmd == L"drop" && f.size() > 1) {
+    toPage(L"files\n" + f[1] + listVideos(browse(f.size() > 2 ? f[2] : wstring())));
+  } else if (cmd == L"drop" && f.size() > 2) {
+    toPage(L"files\n" + f[1] + listVideos(vector<wstring>(f.begin() + 3, f.end()), (size_t)wcstoul(f[2].c_str(), nullptr, 10)));
+  } else if (cmd == L"check" && f.size() > 1) {
     toPage(L"files\n" + f[1] + listVideos(vector<wstring>(f.begin() + 2, f.end())));
+  } else if (cmd == L"folder" && f.size() > 1) {
+    wstring dir = ownFolder();
+    toPage(L"folder\n" + f[1] + L"\n" + dir + listVideos({ dir }, 10000));
   } else if (cmd == L"run" && f.size() > 2) {
     Job *job = new Job;
     job->id = f[1];
@@ -341,8 +457,10 @@ static void fromPage(const wstring &message) {
     if (j != jobs.end()) { killed.insert(f[1]); if (j->second) TerminateProcess(j->second, 1); }
     LeaveCriticalSection(&jobLock);
   } else if (cmd == L"del" && f.size() > 1) {
-    // only ever a file directly inside our own folder of conversions
-    if (!f[1].compare(0, tempDir.size(), tempDir) && f[1].find_first_of(L"\\/", tempDir.size()) == wstring::npos) DeleteFileW(f[1].c_str());
+    if (isOurs(f[1])) DeleteFileW(f[1].c_str());
+  } else if (cmd == L"picture" && f.size() > 3) {
+    HANDLE t = isOurs(f[3]) ? CreateThread(nullptr, 0, runPicture, new Picture{ f[1], f[2], f[3] }, 0, nullptr) : nullptr;
+    if (t) CloseHandle(t); else toPage(L"done\n" + f[1] + L"\n1\n");
   } else if (cmd == L"full" && f.size() > 1) setFullscreen(f[1] == L"1");
   else if (cmd == L"play" && f.size() > 1) SetThreadExecutionState(ES_CONTINUOUS | (f[1] == L"1" ? ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : 0));
   else if (cmd == L"title" && f.size() > 1) SetWindowTextW(win, f[1].c_str());

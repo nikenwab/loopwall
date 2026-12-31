@@ -16,7 +16,7 @@ BEGIN
       VALUE "FileVersion", VERSION_TEXT
       VALUE "ProductVersion", VERSION_TEXT
       VALUE "OriginalFilename", "Loopwall.exe"
-      VALUE "LegalCopyright", "MIT license. Includes FFmpeg (LGPL 2.1+) and libvpx (BSD)."
+      VALUE "LegalCopyright", "MIT license. Includes FFmpeg (LGPL 2.1+), libvpx (BSD) and zlib."
     END
   END
   BLOCK "VarFileInfo"

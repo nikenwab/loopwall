@@ -13,6 +13,9 @@
  * mode 'crop' - no black at all, trimming as little of each video as possible
  * mode 'even' - whole frame always visible, every video exactly the same area,
  *               and that area as large as will fit (see evenLayout)
+ *
+ * `focus` names one video that should get about FOCUS_SHARE of the picture
+ * area, in any mode. Its size then counts for more in the score than the rest.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -21,19 +24,25 @@
   'use strict';
 
   const CROP_PENALTY = 2;
+  const FOCUS_SHARE = 0.62;
+  const FOCUS_LEAD = 1.8; // the rest gain nothing from growing past 1/1.8 of it
   const ALL_SUBSETS_MAX = 7; // up to here every grouping is tried
+  const SEARCH_MAX = 48;     // beyond this, plain rows: the search would take too long
 
-  function leafValue(a, w, h, mode) {
+  // What a cell of this size is worth to video i. asp.weight says how much each
+  // video's size counts (1 for all but the focused one), asp.cap the area past
+  // which more is worth nothing (only set for the others, while one is focused).
+  function valueOf(asp, i, w, h, mode) {
     if (w <= 0 || h <= 0) return -Infinity;
-    const c = w / h;
-    const visible = c > a ? a / c : c / a;
-    return Math.log(w * h) + (mode === 'crop' ? CROP_PENALTY : 1) * Math.log(visible);
+    const c = w / h, visible = c > asp[i] ? asp[i] / c : c / asp[i];
+    const area = mode === 'crop' ? w * h : w * h * visible;
+    return asp.weight[i] * Math.log(Math.min(area, asp.cap[i])) + (mode === 'crop' ? CROP_PENALTY * Math.log(visible) : 0);
   }
 
   // ---- trees: { i } is a video, { dir:'row'|'col', r, a, b } is a cut ----
 
   function evalTree(t, w, h, asp, mode) {
-    if (t.i !== undefined) return leafValue(asp[t.i], w, h, mode);
+    if (t.i !== undefined) return valueOf(asp, t.i, w, h, mode);
     return t.dir === 'row'
       ? evalTree(t.a, w * t.r, h, asp, mode) + evalTree(t.b, w * (1 - t.r), h, asp, mode)
       : evalTree(t.a, w, h * t.r, asp, mode) + evalTree(t.b, w, h * (1 - t.r), asp, mode);
@@ -104,7 +113,7 @@
       if (i >= 0) {
         for (let w = 1; w <= G; w++)
           for (let h = 1; h <= G; h++)
-            T[(w - 1) * G + h - 1] = leafValue(asp[i], (w / G) * W, (h / G) * H, mode);
+            T[(w - 1) * G + h - 1] = valueOf(asp, i, (w / G) * W, (h / G) * H, mode);
       } else if (s !== whole) {
         for (const [p, q] of splits(s)) {
           const A = V.get(p), B = V.get(q);
@@ -134,6 +143,7 @@
       let best = null;
       for (const [p, q] of splits(s)) {
         const c = bestCut(V.get(p), V.get(q), G, w, h);
+        if (c.v === -Infinity) continue; // too many videos for this little space
         if (!best || c.v > best.v + 1e-9 * Math.abs(best.v)) best = { ...c, p, q };
       }
       return fromCut(best, w, h);
@@ -188,7 +198,7 @@
   // Fit mode: pull neighbours together so black collects at the screen edges.
   function pack(t, w, h, asp) {
     if (t.i !== undefined) {
-      const a = asp[t.i], pw = Math.min(w, h * a);
+      const a = asp[t.i], pw = Math.min(w, h * a, Math.sqrt(asp.cap[t.i] * a));
       return { w: pw, h: pw / a, items: [{ i: t.i, x: 0, y: 0, w: pw, h: pw / a }] };
     }
     const row = t.dir === 'row';
@@ -216,6 +226,7 @@
   function restoreOrder(items, asp) {
     const byShape = new Map();
     for (const it of items) {
+      if (asp.weight[it.i] !== 1) continue; // the focused one has its own place
       const key = asp[it.i].toFixed(3);
       if (!byShape.has(key)) byShape.set(key, []);
       byShape.get(key).push(it);
@@ -226,15 +237,39 @@
     }
   }
 
+  // Orders worth trying: as loaded and by shape. With a focused video, by shape
+  // with that one at the end (beside the rest) and in the middle (among them).
+  function orders(asp) {
+    const ids = asp.map((_, i) => i), byShape = [...ids].sort((p, q) => asp[p] - asp[q] || p - q);
+    const f = asp.weight.findIndex((x) => x !== 1);
+    if (f < 0) return [ids, byShape];
+    const rest = byShape.filter((i) => i !== f), half = rest.length >> 1;
+    return [[f, ...rest], [...rest.slice(0, half), f, ...rest.slice(half)]];
+  }
+
+  // Plain grids, each as rows of item numbers. The search works on a coarse
+  // raster and can miss these once there are many videos.
+  function grids(asp) {
+    const out = [];
+    for (const o of orders(asp))
+      for (let c = 1; c <= o.length; c++)
+        out.push(Array.from({ length: Math.ceil(o.length / c) }, (_, r) => o.slice(r * c, (r + 1) * c)));
+    return out;
+  }
+  function gridTree(rows) {
+    const chain = (list, dir, room) => list.length === 1 ? list[0] : { dir, r: 1 / room, a: list[0], b: chain(list.slice(1), dir, room - 1) };
+    return chain(rows.map((r) => chain(r.map((i) => ({ i })), 'row', r.length)), 'col', rows.length);
+  }
+
   function searchLayout(asp, W, H, mode) {
     const n = asp.length;
     let trees;
     if (n <= ALL_SUBSETS_MAX) trees = searchSubsets(asp, W, H, mode, n <= 5 ? 24 : 18);
     else {
-      const ids = asp.map((_, i) => i);
-      const sorted = [...ids].sort((p, q) => asp[p] - asp[q] || p - q);
       const G = n <= 14 ? 24 : n <= 26 ? 18 : 12;
-      trees = [...searchOrdered(ids, asp, W, H, mode, G), ...searchOrdered(sorted, asp, W, H, mode, G)];
+      trees = orders(asp).flatMap((o) => searchOrdered(o, asp, W, H, mode, G));
+      const plain = grids(asp).map(gridTree).map((t) => ({ t, v: evalTree(t, W, H, asp, mode) }));
+      trees.push(...plain.sort((p, q) => q.v - p.v).slice(0, 3).map((p) => p.t));
     }
 
     let seed = 1;
@@ -277,7 +312,7 @@
 
   function evenLayout(asp, W, H) {
     const n = asp.length;
-    const leafShape = (i) => ({ i, w: Math.sqrt(asp[i]), h: 1 / Math.sqrt(asp[i]) });
+    const leafShape = (i) => { const k = Math.sqrt(asp.weight[i]); return { i, w: k * Math.sqrt(asp[i]), h: k / Math.sqrt(asp[i]) }; };
     const join = (A, B, out) => {
       for (const a of A) for (const b of B) {
         out.push({ dir: 'row', a, b, w: a.w + b.w, h: Math.max(a.h, b.h) });
@@ -296,9 +331,8 @@
       }
       finals = S[(1 << n) - 1];
     } else {
-      const ids = asp.map((_, i) => i);
-      const limit = n <= 14 ? 32 : n <= 26 ? 16 : 8;
-      for (const order of [ids, [...ids].sort((p, q) => asp[p] - asp[q] || p - q)]) {
+      const limit = n <= 14 ? 32 : n <= 24 ? 16 : n <= 34 ? 8 : 5;
+      for (const order of orders(asp)) {
         const S = order.map((i) => { const row = []; row[1] = [leafShape(i)]; return row; });
         for (let len = 2; len <= n; len++)
           for (let i = 0; i + len <= n; i++) {
@@ -308,6 +342,9 @@
           }
         finals.push(...S[0][n]);
       }
+      const chain = (list, dir) => list.reduce((a, b) => dir === 'row'
+        ? { dir, a, b, w: a.w + b.w, h: Math.max(a.h, b.h) } : { dir, a, b, w: Math.max(a.w, b.w), h: a.h + b.h });
+      finals.push(...grids(asp).map((rows) => chain(rows.map((r) => chain(r.map(leafShape), 'row')), 'col')));
     }
 
     const scale = (s) => Math.min(W / s.w, H / s.h);
@@ -329,6 +366,47 @@
     return items;
   }
 
+  // ---- very many videos ----
+
+  // Fill rows with neighbours in shape, trying every number of rows. A focused
+  // one takes the left side and the rest share what remains.
+  function rowsLayout(asp, W, H, mode, focus) {
+    const items = [];
+    let left = 0;
+    if (focus >= 0) {
+      const w = Math.min(H * asp[focus], FOCUS_SHARE * W), h = mode === 'crop' ? H : w / asp[focus];
+      items.push({ i: focus, x: 0, y: (H - h) / 2, w, h });
+      left = w;
+    }
+    const ids = asp.map((_, i) => i).filter((i) => i !== focus).sort((p, q) => asp[p] - asp[q] || p - q);
+    const total = ids.reduce((s, i) => s + asp[i], 0), room = W - left;
+    let best = null;
+    for (let n = 1; n <= ids.length; n++) {
+      const rows = Array.from({ length: n }, () => ({ ids: [], sum: 0 }));
+      let sum = 0;
+      for (const i of ids) {
+        const r = rows[Math.min(n - 1, Math.floor(((sum + asp[i] / 2) / total) * n))];
+        r.ids.push(i); r.sum += asp[i]; sum += asp[i];
+      }
+      const used = rows.filter((r) => r.ids.length);
+      const tall = used.reduce((s, r) => s + room / r.sum, 0); // height if every row spans the width
+      const share = tall > H ? H / tall : tall / H;
+      if (!best || share > best.share) best = { used, tall, share };
+    }
+    const k = Math.min(1, H / best.tall);
+    let y = mode === 'crop' ? 0 : (H - best.tall * k) / 2;
+    for (const r of best.used) {
+      const h = (room / r.sum) * (mode === 'crop' ? H / best.tall : k), wide = mode === 'crop' ? room / r.sum : h;
+      let x = left + (room - r.sum * wide) / 2;
+      for (const i of r.ids) { items.push({ i, x, y, w: asp[i] * wide, h }); x += asp[i] * wide; }
+      y += h;
+    }
+    if (mode !== 'even') return items;
+    // Equal areas: shrink each, in its place, to the size of the smallest.
+    const least = Math.min(...items.filter((q) => q.i !== focus).map((q) => q.w * q.h));
+    return items.map((q) => { const s = q.i === focus ? 1 : Math.sqrt(least / (q.w * q.h)); return { i: q.i, x: q.x + (q.w * (1 - s)) / 2, y: q.y + (q.h * (1 - s)) / 2, w: q.w * s, h: q.h * s }; });
+  }
+
   function layout(aspects, width, height, opts = {}) {
     const mode = opts.mode === 'crop' || opts.mode === 'even' ? opts.mode : 'fit';
     const n = aspects.length;
@@ -338,7 +416,24 @@
     // Work in units where an equal share of the screen has area 1.
     const unit = Math.sqrt((width * height) / n), W = width / unit, H = height / unit;
 
-    const items = mode === 'even' ? evenLayout(asp, W, H) : searchLayout(asp, W, H, mode);
+    const focus = n > 1 && opts.focus >= 0 && opts.focus < n ? opts.focus : -1;
+    asp.weight = asp.map((_, i) => (i === focus ? (FOCUS_SHARE / (1 - FOCUS_SHARE)) * (n - 1) : 1));
+    asp.cap = asp.map(() => Infinity);
+    if (focus >= 0) {
+      const alone = mode === 'crop' ? W * H : Math.min(W, H * asp[focus]) ** 2 / asp[focus];
+      const cap = Math.min(alone, FOCUS_SHARE * W * H) / FOCUS_LEAD;
+      asp.cap = asp.map((_, i) => (i === focus ? Infinity : cap));
+    }
+
+    let items = n > SEARCH_MAX ? rowsLayout(asp, W, H, mode, focus) : mode === 'even' ? evenLayout(asp, W, H) : searchLayout(asp, W, H, mode);
+    // Crop mode can't leave black, so a neighbour may still fill too much. Then
+    // let the focused one count for more, at the price of trimming it further.
+    for (let tries = 0; mode === 'crop' && focus >= 0 && n <= SEARCH_MAX && tries < 5; tries++) {
+      const size = (it) => it.w * it.h;
+      if (size(items.find((it) => it.i === focus)) > 1.4 * Math.max(...items.filter((it) => it.i !== focus).map(size))) break;
+      asp.weight[focus] *= 1.6;
+      items = searchLayout(asp, W, H, mode);
+    }
     restoreOrder(items, asp);
     const out = new Array(n);
     for (const { i, x, y, w, h } of items) out[i] = { x: x * unit, y: y * unit, w: w * unit, h: h * unit };

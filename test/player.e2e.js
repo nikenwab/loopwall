@@ -23,11 +23,11 @@ const idle = (w) => w.evaluate(() => document.body.classList.contains('idle'));
   for (let i = 0; i < 25; i++) { for (const q of await state(w)) { if (q.at < (prev[q.n] ?? 0)) wraps[q.n] = 1; prev[q.n] = q.at; } await sleep(200); }
   assert.equal(Object.keys(wraps).length, 5, 'all loop'); assert.ok(await idle(w), 'hidden');
   await w.mouse.move(300, 300); await w.mouse.move(320, 330); await sleep(300); assert.ok(!(await idle(w)), 'shows on move'); await w.screenshot({ path: path.join(shots, '2-hover.png') });
-  await w.mouse.click(320, 330); assert.equal((await state(w)).filter((q) => !q.muted).length, 1); await sleep(2000); assert.ok(await idle(w), 'hides again');
+  await w.mouse.click(320, 330); await sleep(900); assert.equal((await state(w)).filter((q) => !q.muted).length, 1); await sleep(1500); assert.ok(await idle(w), 'hides again');
   await w.keyboard.press('c'); await sleep(700); s = await state(w);
   assert.ok(Math.abs(s.reduce((t, q) => t + q.w * q.h, 0) / (await w.evaluate(() => innerWidth * innerHeight)) - 1) < 0.001, 'crop covers screen');
   await w.keyboard.press('c'); await sleep(700); s = await state(w); const ar = s.map((q) => q.w * q.h); assert.ok(Math.min(...ar) / Math.max(...ar) > 0.985, 'equal');
-  await w.mouse.move(400, 400); await w.mouse.move(420, 430); await sleep(200); await w.click('#bar [data-view=fit]'); await sleep(2000); assert.ok(await idle(w));
+  await w.mouse.move(400, 400); await w.mouse.move(420, 430); await sleep(200); await w.click('#bar [data-do=wall]'); await w.click('#wall-menu [data-view=fit]'); assert.equal(await w.evaluate(() => document.querySelector('#wall-menu .on').textContent.slice(0, 8)), 'Balanced'); await w.keyboard.press('Escape'); await sleep(2000); assert.ok(await idle(w));
   await w.mouse.move(300, 700);
   await a.addFromOutside(v('tall2.mp4', 'silent.mp4')); await sleep(1500); assert.equal((await state(w)).length, 7, 'second copy hands over');
   await w.keyboard.press(' '); await sleep(100); assert.ok((await state(w)).every((q) => q.paused)); assert.equal(a.log.filter((l) => l.startsWith('play')).pop(), 'play\n0'); await w.keyboard.press(' ');

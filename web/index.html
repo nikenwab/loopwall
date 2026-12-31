@@ -2,42 +2,106 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src file:; img-src data:; connect-src file:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src file:; img-src data: blob: file:; connect-src file:">
 <title>Loopwall</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="backdrop" aria-hidden="true"></div>
 <main id="stage"></main>
 
 <section id="empty">
   <div id="sketch" aria-hidden="true"></div>
   <button id="browse">
-    <strong>Drop videos here</strong>
+    <strong>Drop videos and pictures here</strong>
     <span>or click to choose them</span>
   </button>
 </section>
 
+<div id="top">
 <nav id="bar">
-  <button data-do="add" title="Add videos (O)">Add</button>
+  <button data-do="add" title="Add videos and pictures (O)">Add</button>
   <button data-do="pause" title="Pause or play everything (Space)">Pause</button>
-  <span class="views" role="group" aria-label="View (C)">
-    <button data-view="fit" title="Whole frames, as large as possible (C)">Balanced</button>
-    <button data-view="crop" title="No black, edges trimmed to fit (C)">Maximize Screen Usage</button>
-    <button data-view="even" title="Whole frames, equal space for each video (C)">Maximize Video Size</button>
-  </span>
+  <button data-do="wall" title="How everything is arranged (C)" aria-haspopup="true" aria-expanded="false">Wall Type</button>
+  <button data-do="look" title="Background and edges" aria-haspopup="true" aria-expanded="false">Look</button>
+  <button data-do="playlist" title="Swap through more than fits" aria-haspopup="true" aria-expanded="false">Playlist</button>
   <button data-do="fullscreen" title="Fullscreen (F)">Full screen</button>
   <button data-do="help" title="Keyboard shortcuts (?)">Keys</button>
   <button data-do="quit" title="Close Loopwall (Ctrl+Q)">Close</button>
 </nav>
+<div id="wall-menu" class="menu" role="group" aria-label="Wall Type" hidden>
+  <button data-view="fit"><b>Balanced</b><span>Whole frames, as large as possible.</span></button>
+  <button data-view="crop"><b>Maximize Screen Usage</b><span>No empty space. Edges are trimmed to fit.</span></button>
+  <button data-view="even"><b>Maximize Media Size</b><span>Whole frames, equal space for each.</span></button>
+  <button data-view="focus"><b>Focus</b><span>One gets sound and most of the screen.</span></button>
+  <div id="focus-options" role="group" aria-label="Focus" hidden>
+    <button data-focus="manual"><b>Manual Focus</b><span>Click one to make it larger, click again to undo.</span></button>
+    <button data-focus="dynamic"><b>Dynamic Focus</b><span>Each video plays to its end, in random order.</span></button>
+    <button data-focus="timed"><b>Timed Focus</b><span>Each gets a set time, in random order.</span></button>
+    <div id="focus-times" class="row" hidden>
+      <span>Focus Time</span>
+      <button data-seconds="5">5s</button><button data-seconds="10">10s</button><button data-seconds="30">30s</button><button data-seconds="60">60s</button>
+      <label>Custom <input id="focus-custom" type="number" min="1" max="3600" step="1" inputmode="numeric" aria-label="Seconds for each"> seconds</label>
+    </div>
+    <label id="focus-pictures" hidden><input type="checkbox"> Give pictures a turn too</label>
+  </div>
+</div>
+<div id="look-menu" class="menu" role="group" aria-label="Look" hidden>
+  <div class="row">
+    <span>Background</span>
+    <button data-background="color">Solid Color</button><button data-background="image">Image</button><button data-background="video">Video</button><button data-background="dynamic">Dynamic Blur</button>
+  </div>
+  <label id="look-color-row" class="row">Color <input id="look-color" type="color" aria-label="Background color"></label>
+  <div id="look-file" class="row" hidden></div>
+  <div id="look-blur-row" class="row under" hidden>
+    <label class="tick"><input id="look-blur" type="checkbox"> Blur</label> <input id="look-blur-by" type="range" min="1" max="60" aria-label="Background blur amount">
+  </div>
+  <label id="look-glow-row" class="row under" hidden><span>Blur amount</span> <input id="look-glow-by" type="range" min="10" max="100"></label>
+  <div class="row ruled">
+    <span>Edge type</span>
+    <label class="tick"><input data-edge="blur" type="checkbox"> Blur</label><label class="tick"><input data-edge="rounded" type="checkbox"> Rounded</label>
+  </div>
+  <label id="edge-blur-row" class="row under" hidden><span>Blur amount</span> <input id="edge-blur-by" type="range"></label>
+  <label id="edge-rounded-row" class="row under" hidden><span>Corner size</span> <input id="edge-rounded-by" type="range"></label>
+  <div id="move-speed" class="row ruled">
+    <span title="For everything that moves">Rearrange Speed</span>
+    <button data-move="slow">Slow</button><button data-move="medium">Medium</button><button data-move="fast">Fast</button>
+  </div>
+</div>
+<div id="playlist-menu" class="menu" role="group" aria-label="Playlist" hidden>
+  <button data-mode="default"><b>Default</b><span>Only what you add, replace and remove.</span></button>
+  <button data-mode="playlist"><b>Playlist</b><span>Swaps through a list of your own, one at a time.</span></button>
+  <button data-mode="folder"><b>All in folder</b><span>Swaps through everything in the folder Loopwall is in.</span></button>
+  <div id="swap" hidden>
+    <div class="row ruled">
+      <label title="How long the Next Swap plays before it's swapped out">Swap timer <input id="swap-every" type="number" min="1" max="86400" step="1" inputmode="numeric"> seconds</label>
+      <label id="swap-count-row">On the wall at once <input id="swap-count" type="number" min="1" max="100" step="1" inputmode="numeric"> <span id="swap-of"></span></label>
+    </div>
+    <label class="check"><input id="swap-finish" type="checkbox"> <span>Let videos finish <i>Plays to the end before being swapped</i></span></label>
+    <label class="check"><input id="swap-normal" type="checkbox"> <span>Normalize short videos <i>Loops them until the timer is up, always in full</i></span></label>
+    <p id="swap-next"></p>
+    <div id="list-box" hidden>
+      <div id="list-head"><span title="On the wall when Loopwall starts">Start</span><span>Name and path</span><span>Type</span><span>Runtime</span><span>Size</span><span></span></div>
+      <div id="list"></div>
+      <div class="row"><button id="list-add">Add media</button><span id="list-sum"></span></div>
+    </div>
+  </div>
+</div>
+</div>
+<div id="tile-menu" role="menu" hidden><button data-act="replace" role="menuitem">Replace</button><button data-act="remove" role="menuitem">Remove</button></div>
 
 <aside id="help" hidden>
   <dl>
-    <dt>Click a video</dt><dd>Hear it, click again to mute</dd>
+    <dt>Click</dt><dd>Hear it, and in Focus make it larger. Click again to undo</dd>
+    <dt>Right-click</dt><dd>Replace or remove it</dd>
+    <dt>1 2 3</dt><dd>Focus: Manual, Dynamic, Timed</dd>
+    <dt>E</dt><dd>Next edge type: None, Blur, Rounded, both</dd>
+    <dt>N</dt><dd>Next one, in Dynamic and Timed Focus</dd>
     <dt>Double-click, F</dt><dd>Full screen on or off</dd>
     <dt>Space</dt><dd>Pause or play everything</dd>
-    <dt>C</dt><dd>Next view: Balanced, Maximize Screen Usage, Maximize Video Size</dd>
-    <dt>O</dt><dd>Add videos</dd>
-    <dt>Delete</dt><dd>Remove the video under the pointer</dd>
+    <dt>C</dt><dd>Next wall type: Balanced, Maximize Screen Usage, Maximize Media Size, Focus</dd>
+    <dt>O</dt><dd>Add videos and pictures</dd>
+    <dt>Delete</dt><dd>Remove the one under the pointer</dd>
     <dt>Shift + Delete</dt><dd>Remove all</dd>
     <dt>← →</dt><dd>Skip 5 seconds in the video under the pointer</dd>
     <dt>↑ ↓</dt><dd>Volume</dd>
@@ -45,7 +109,7 @@
     <dt>R</dt><dd>Restart all together</dd>
     <dt>Esc</dt><dd>Leave full screen</dd>
     <dt>Ctrl + Q</dt><dd>Close Loopwall</dd>
-    <dt class="about">Loopwall %VERSION%</dt><dd class="about">Free and open source. Includes FFmpeg (LGPL 2.1+) and libvpx (BSD).</dd>
+    <dt class="about">Loopwall %VERSION%</dt><dd class="about">Free and open source. Includes FFmpeg (LGPL 2.1+), libvpx (BSD) and zlib.</dd>
   </dl>
 </aside>
 
@@ -56,5 +120,7 @@
 <script src="layout.js"></script>
 <script src="animation.js"></script>
 <script src="player.js"></script>
+<script src="look.js"></script>
+<script src="playlist.js"></script>
 </body>
 </html>

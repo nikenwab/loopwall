@@ -19,10 +19,10 @@
     paths.set(url, path);
     return url;
   }
-  // "path<tab>image type, if it is a picture"
+  // "path<tab>image type, if it is a picture<tab>size in bytes"
   const toVideos = (lines) => lines.filter(Boolean).map((l) => {
-    const [path, image] = l.split('\t');
-    return { name: path.split(/[\\/]/).pop(), url: toUrl(path), image: image || null };
+    const [path, image, size] = l.split('\t');
+    return { name: path.split(/[\\/]/).pop(), url: toUrl(path), path, image: image || null, size: Number(size) || 0 };
   });
 
   wv.addEventListener('message', ({ data }) => {
@@ -33,6 +33,8 @@
     } else if (kind === 'hello') {
       temp = rest[1];
       waiting.get(+id)?.({ fullscreen: rest[0] === '1', videos: toVideos(rest.slice(2)) }); waiting.delete(+id);
+    } else if (kind === 'folder') {
+      waiting.get(+id)?.({ folder: rest[0], files: toVideos(rest.slice(1)) }); waiting.delete(+id);
     } else if (kind === 'full') onFullscreen(id === '1');
     else if (kind === 'out') running.get(+id)?.line?.(rest[0]);
     else if (kind === 'done') { running.get(+id)?.done({ code: +rest[0], err: rest.slice(1).join('\n') }); running.delete(+id); }
@@ -123,13 +125,161 @@
     return { error: job.cancelled ? 'cancelled' : 'could not convert' };
   }
 
+  // why: as in work(), or 'picture'
+  // Results are kept a while, since a playlist comes back to the same files.
+  const made = new Map(); // address and reason -> { url, how, users: ids of tiles }, least recently used first
+  const KEEP = 12; // unused ones
   async function convert(id, url, why) {
+    const key = url + '\n' + why, old = made.get(key);
+    if (old) {
+      made.delete(key);
+      made.set(key, old);
+      old.users.add(id);
+      return { url: old.url, how: old.how };
+    }
+    const r = await convertNow(id, url, why);
+    if (r.url && !r.url.startsWith('blob:')) made.set(key, { ...r, users: new Set([id]) });
+    return r;
+  }
+  function doneWith(id) {
+    let any = false;
+    for (const m of made.values()) any = m.users.delete(id) || any;
+    if (any) setTimeout(() => { // by when the file has been let go
+      const idle = [...made].filter(([, m]) => !m.users.size);
+      for (const [key, m] of idle.slice(0, Math.max(0, idle.length - KEEP))) { made.delete(key); post('del', paths.get(m.url)); }
+    }, 3000);
+  }
+  async function convertNow(id, url, why) {
     const job = { process: 0, cancelled: false };
     jobs.set(id, job);
     if (busy >= MAX_AT_ONCE) await new Promise((go) => queue.push(go));
     busy++;
-    try { return job.cancelled ? { error: 'cancelled' } : await work(id, job, paths.get(url), why); }
+    try { return job.cancelled ? { error: 'cancelled' } : await (why === 'picture' ? workPicture(job, url) : work(id, job, paths.get(url), why)); }
     finally { busy--; jobs.delete(id); queue.shift()?.(); }
+  }
+
+  // How long a video lasts, in seconds; 0 if there's no telling.
+  let asking = Promise.resolve();
+  const runtime = (url) => (asking = asking.then(async () => {
+    const v = document.createElement('video');
+    const d = await new Promise((done) => {
+      v.preload = 'metadata';
+      v.onloadedmetadata = () => done(v.duration);
+      v.onerror = () => done(0);
+      setTimeout(done, 10000, 0);
+      v.src = url;
+    });
+    v.removeAttribute('src');
+    v.load();
+    if (d > 0 && d < Infinity) return d;
+    return (await probe({ process: 0, cancelled: false }, paths.get(url)))?.seconds || 0;
+  }).catch(() => 0));
+
+  // ---- pictures the browser engine can't show ----
+
+  const RAW = /\.(3fr|arw|cr2|cr3|dcr|dng|erf|gpr|iiq|kdc|mrw|nef|nrw|orf|pef|raf|raw|rw2|rwl|sr2|srf|srw|x3f)$/i;
+  const PHOTO = /\.(heic|heif|hif|avci)$/i; // never see-through, so JPEG will do
+  const LINEAR = /\.(exr|hdr)$/i; // stores light, not screen brightness
+  const MAX_SIDE = 7680;
+
+  // Orientation (1 to 8) from TIFF-style data starting at `at`, 0 if it has none.
+  function orientation(b, at) {
+    const v = new DataView(b.buffer, b.byteOffset, b.length);
+    try {
+      const le = v.getUint16(at) === 0x4949, ifd = at + v.getUint32(at + 4, le);
+      if (!le && v.getUint16(at) !== 0x4d4d) return 0;
+      for (let i = 0, n = Math.min(500, v.getUint16(ifd, le)); i < n; i++)
+        if (v.getUint16(ifd + 2 + i * 12, le) === 274) return v.getUint16(ifd + 10 + i * 12, le);
+    } catch { /* runs past the end: not TIFF data */ }
+    return 0;
+  }
+
+  // Follows a JPEG from its first byte to its last. Null if it isn't a whole,
+  // ordinary one (camera files also hold lossless kinds no browser can show).
+  function measureJpeg(b, start) {
+    let i = start + 2, w = 0, h = 0, turn = 0;
+    while (i + 4 < b.length && b[i] === 0xff) {
+      const m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+      if (m === 0xd9) return w ? { start, end: i + 2, w, h, turn } : null;
+      if (m === 0xff) { i++; continue; }
+      if (m < 0xc0 || len < 2) return null;
+      if (m === 0xc0 || m === 0xc1 || m === 0xc2) { h = (b[i + 5] << 8) | b[i + 6]; w = (b[i + 7] << 8) | b[i + 8]; }
+      else if (m >= 0xc3 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return null;
+      else if (m === 0xe1 && b[i + 4] === 0x45 && b[i + 5] === 0x78) turn = orientation(b, i + 10); // "Ex"if
+      i += 2 + len;
+      if (m === 0xda) { // picture data: runs to the next real marker
+        for (;;) {
+          i = b.indexOf(0xff, i);
+          if (i < 0 || i + 1 >= b.length) return null;
+          if (b[i + 1] === 0 || (b[i + 1] >= 0xd0 && b[i + 1] <= 0xd7)) i += 2; else break;
+        }
+      }
+    }
+    return null;
+  }
+
+  // Camera RAW files carry a finished JPEG of the photo. Using it is quicker
+  // than developing the RAW data and looks as the camera intended.
+  async function rawPreview(url) {
+    const b = new Uint8Array(await readImage(url));
+    let best = null;
+    for (let i = b.indexOf(0xff); i >= 0; i = b.indexOf(0xff, i)) {
+      const j = b[i + 1] === 0xd8 && b[i + 2] === 0xff ? measureJpeg(b, i) : null;
+      if (j && (!best || j.w * j.h > best.w * best.h)) best = j;
+      i = j ? j.end : i + 1;
+    }
+    if (!best) return null;
+    let blob = new Blob([b.subarray(best.start, best.end)], { type: 'image/jpeg' });
+    if (!best.turn) { // the preview doesn't say which way is up; the RAW file does
+      let turn = orientation(b, 0);
+      for (let i = 0; !turn && i < Math.min(b.length, 65536); i++) // "CMT1", in Canon CR3
+        if (b[i] === 0x43 && b[i + 1] === 0x4d && b[i + 2] === 0x54 && b[i + 3] === 0x31) turn = orientation(b, i + 4);
+      const quarters = { 3: 2, 6: 1, 8: 3 }[turn];
+      if (quarters) blob = await turned(blob, quarters);
+    }
+    return { url: URL.createObjectURL(blob), side: Math.max(best.w, best.h) };
+  }
+  async function turned(blob, quarters) {
+    const p = await createImageBitmap(blob), c = document.createElement('canvas'), x = c.getContext('2d');
+    [c.width, c.height] = quarters === 2 ? [p.width, p.height] : [p.height, p.width];
+    x.translate(c.width / 2, c.height / 2);
+    x.rotate((quarters * Math.PI) / 2);
+    x.drawImage(p, -p.width / 2, -p.height / 2);
+    p.close();
+    return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+  }
+
+  async function workPicture(job, url) {
+    const file = paths.get(url), base = `${temp}${++count}`;
+    // Windows' own picture reader. What it knows depends on the PC.
+    const byWindows = async () => {
+      const out = `${base}-w.png`;
+      const { code } = await new Promise((done) => { running.set(++last, { done }); post('picture', last, file, out); });
+      if (code === 0) return { url: toUrl(out) };
+      post('del', out);
+      return null;
+    };
+    const byConverter = async () => {
+      const make = async (out, ...how) => {
+        const { code } = await run(job, ['-hide_banner', '-nostdin', '-y', '-protocol_whitelist', 'file,crypto,data', '-i', file, '-frames:v', '1', '-update', '1', '-an', ...how, out]);
+        if (code === 0) return { url: toUrl(out) };
+        post('del', out);
+        return null;
+      };
+      const light = LINEAR.test(file) ? 'in_transfer=linear:out_transfer=iec61966-2-1:' : '';
+      // Phones store photos in tiles, which can't be joined and scaled in one go, so those stay as they are.
+      return (!PHOTO.test(file) && (await make(`${base}.png`, '-vf', `scale=${light}w='min(${MAX_SIDE},iw)':h='min(${MAX_SIDE},ih)':force_original_aspect_ratio=decrease`, '-compression_level', '1')))
+        || make(`${base}.jpg`, '-q:v', '2');
+    };
+    if (RAW.test(file)) {
+      const small = await rawPreview(url).catch(() => null);
+      if (small?.side >= 1000) return small;
+      return (await byWindows()) || small || (await byConverter()) || { error: 'could not open' };
+    }
+    // Windows reads more kinds of TIFF; for the rest the converter is the surer one.
+    const ways = /\.tiff?$/i.test(file) ? [byWindows, byConverter] : [byConverter, byWindows];
+    for (const way of ways) { const r = job.cancelled ? null : await way(); if (r) return r; }
+    return { error: 'could not open' };
   }
 
   function readImage(url) {
@@ -145,8 +295,13 @@
 
   window.app = {
     ready: () => ask('ready'),
-    browse: () => ask('browse'),
-    resolveDropped: (files) => new Promise((r) => { waiting.set(++last, r); wv.postMessageWithAdditionalObjects(`drop\n${last}`, files); }),
+    browse: (kind = '') => ask('browse', kind), // any number, or just 'one', or one 'picture' or 'video'
+    check: (list) => ask('check', ...list), // which of these paths are still there
+    folder: () => ask('folder'), // everything beside the program
+    runtime,
+    doneWith,
+    known: (path, image) => toVideos([`${path}\t${image}`])[0], // a file from an earlier time
+    resolveDropped: (files, most) => new Promise((r) => { waiting.set(++last, r); wv.postMessageWithAdditionalObjects(`drop\n${last}\n${most}`, files); }), // most: files from one folder
     readImage,
     convert,
     cancelConvert: (id) => { const j = jobs.get(id); if (j) { j.cancelled = true; if (j.process) post('kill', j.process); } },
