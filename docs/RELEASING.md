@@ -4,6 +4,8 @@
 2. `git tag v2.1.0 && git push origin v2.1.0` (use the same number).
 3. GitHub builds and tests it, then makes a **draft** release. Download the `.exe`, try it on Windows, then press **Publish**.
 
+Or make the release on the website and attach the files yourself. Publishing it creates the tag, and GitHub then only builds and tests: it makes no draft for a release that exists already.
+
 ## Turning on code signing (once)
 
 [SignPath Foundation](https://signpath.org) signs open-source projects for free. They ask for a project that is already released, so publish one unsigned version first.
