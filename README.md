@@ -44,11 +44,15 @@ Drop videos, pictures or a folder on the window, or click to choose them. You ca
 
 Pictures don't take turns in Focus unless you tick **Give pictures a turn too**. In the other wall types, clicking a video only turns its sound on.
 
+![Manual Focus: each video that is clicked grows while the others move aside](docs/focus.webp)
+
 **Look**
 
 - **Background**: a solid color, an image or a video behind the wall, blurred as much as you like. **Dynamic Blur** fills the empty space with a larger, blurred copy of what's on the wall.
 - **Edge type**: Blur softens edges into their neighbours and the background, Rounded rounds the corners. Use either, both or neither, each with a slider for how much.
 - **Rearrange Speed**: how quickly everything moves: slow, medium or fast
+
+![Dynamic Blur behind videos with blurred, rounded edges as they rearrange](docs/dynamic-blur.webp)
 
 **Playlist**
 
